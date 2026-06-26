@@ -1,0 +1,671 @@
+#!/bin/bash
+
+# ==========================================
+# Professional Subdomain Enumeration Script
+# ==========================================
+# A fast, modular Bash script for passive subdomain collection
+# Clean, lightweight, and easy to maintain
+# ==========================================
+
+set -o pipefail
+
+# ==========================================
+# Color Definitions
+# ==========================================
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+MAGENTA='\033[0;35m'
+NC='\033[0m' # No Color
+
+# ==========================================
+# Global Variables
+# ==========================================
+ALLSUBDOMAIN_FILE="allsubdomain.txt"
+FINAL_FILE="final.txt"
+ALIVE_FILE="alive.txt"
+TEMP_DIR=""
+DOMAINS_PROCESSED=0
+TOTAL_COLLECTED=0
+
+# ==========================================
+# Helper Functions
+# ==========================================
+
+# Print colored output
+print_info() {
+    echo -e "${BLUE}[INFO]${NC} $1"
+}
+
+print_success() {
+    echo -e "${GREEN}[SUCCESS]${NC} $1"
+}
+
+print_error() {
+    echo -e "${RED}[ERROR]${NC} $1"
+}
+
+print_warning() {
+    echo -e "${YELLOW}[WARNING]${NC} $1"
+}
+
+print_source() {
+    echo -e "${CYAN}[SOURCE]${NC} $1"
+}
+
+# Check if a command exists
+command_exists() {
+    command -v "$1" &>/dev/null
+}
+
+# Remove wildcard prefix from domain
+clean_domain() {
+    local domain="$1"
+    echo "$domain" | sed 's/^\*\.\?//'
+}
+
+# Append new lines only (anew replacement)
+append_new() {
+    local file="$1"
+    local input="${2:-/dev/stdin}"
+    
+    if [[ ! -f "$file" ]]; then
+        cat "$input" > "$file"
+    else
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            [[ -z "$line" ]] && continue
+            if ! grep -qxF "$line" "$file" 2>/dev/null; then
+                echo "$line" >> "$file"
+            fi
+        done < "$input"
+    fi
+}
+
+# Count lines in a file
+count_lines() {
+    local file="$1"
+    if [[ -f "$file" ]]; then
+        wc -l < "$file" | tr -d ' '
+    else
+        echo "0"
+    fi
+}
+
+# Display source result count
+show_source_count() {
+    local source_name="$1"
+    local count="$2"
+    echo -e "${MAGENTA}├──${NC} ${source_name}: ${GREEN}${count}${NC} subdomains found"
+}
+
+# ==========================================
+# Tool Detection
+# ==========================================
+declare -a AVAILABLE_TOOLS=()
+
+detect_tools() {
+    print_info "Detecting available tools..."
+    
+    local tools=("subfinder" "assetfinder" "findomain" "amass" "chaos" "sublist3r" "gau" "waybackurls")
+    
+    for tool in "${tools[@]}"; do
+        if command_exists "$tool"; then
+            AVAILABLE_TOOLS+=("$tool")
+            echo -e "  ${GREEN}✓${NC} $tool"
+        else
+            echo -e "  ${RED}✗${NC} $tool (not installed)"
+        fi
+    done
+    
+    if [[ ${#AVAILABLE_TOOLS[@]} -eq 0 ]]; then
+        print_warning "No external tools found. Will rely on web APIs only."
+    else
+        print_success "Found ${#AVAILABLE_TOOLS[@]} tool(s): ${AVAILABLE_TOOLS[*]}"
+    fi
+}
+
+# ==========================================
+# Enumeration Sources
+# ==========================================
+
+# Array of enabled web sources
+declare -a WEB_SOURCES=("crtsh" "certspotter" "hackertarget" "rapiddns")
+
+# crt.sh - Certificate Transparency Logs
+enum_crtsh() {
+    local domain="$1"
+    local output_file="$2"
+    
+    print_source "Querying crt.sh..."
+    local result
+    result=$(curl -sL --max-time 30 "https://crt.sh/?q=%25.${domain}&output=json" 2>/dev/null | \
+             jq -r '.[].name_value' 2>/dev/null | \
+             sed 's/\*\.//g' | \
+             grep "\.${domain}$" | \
+             sort -u)
+    
+    if [[ -n "$result" ]]; then
+        echo "$result" > "$output_file"
+        local count
+        count=$(echo "$result" | wc -l | tr -d ' ')
+        show_source_count "crt.sh" "$count"
+        append_new "$ALLSUBDOMAIN_FILE" <<< "$result"
+    else
+        show_source_count "crt.sh" "0"
+    fi
+}
+
+# CertSpotter API
+enum_certspotter() {
+    local domain="$1"
+    local output_file="$2"
+    
+    print_source "Querying CertSpotter..."
+    local result
+    result=$(curl -sL --max-time 30 "https://api.certspotter.com/v1/issuances?domain=${domain}&include_subdomains=true&expand=dns_names" 2>/dev/null | \
+             jq -r '.[].dns_names[]' 2>/dev/null | \
+             sed 's/\*\.//g' | \
+             grep "\.${domain}$" | \
+             sort -u)
+    
+    if [[ -n "$result" ]]; then
+        echo "$result" > "$output_file"
+        local count
+        count=$(echo "$result" | wc -l | tr -d ' ')
+        show_source_count "CertSpotter" "$count"
+        append_new "$ALLSUBDOMAIN_FILE" <<< "$result"
+    else
+        show_source_count "CertSpotter" "0"
+    fi
+}
+
+# HackerTarget API
+enum_hackertarget() {
+    local domain="$1"
+    local output_file="$2"
+    
+    print_source "Querying HackerTarget..."
+    local result
+    result=$(curl -sL --max-time 30 "https://api.hackertarget.com/hostsearch/?q=${domain}" 2>/dev/null | \
+             cut -d',' -f1 | \
+             grep "\.${domain}$" | \
+             sort -u)
+    
+    if [[ -n "$result" ]]; then
+        echo "$result" > "$output_file"
+        local count
+        count=$(echo "$result" | wc -l | tr -d ' ')
+        show_source_count "HackerTarget" "$count"
+        append_new "$ALLSUBDOMAIN_FILE" <<< "$result"
+    else
+        show_source_count "HackerTarget" "0"
+    fi
+}
+
+# RapidDNS
+enum_rapiddns() {
+    local domain="$1"
+    local output_file="$2"
+    
+    print_source "Querying RapidDNS..."
+    local result
+    result=$(curl -sL --max-time 30 "https://rapiddns.io/subdomain/${domain}?full=1" 2>/dev/null | \
+             grep -oP "(?<=<td>)[A-Za-z0-9._-]+\.[A-Za-z0-9.-]+" 2>/dev/null | \
+             grep "\.${domain}$" | \
+             sort -u)
+    
+    if [[ -n "$result" ]]; then
+        echo "$result" > "$output_file"
+        local count
+        count=$(echo "$result" | wc -l | tr -d ' ')
+        show_source_count "RapidDNS" "$count"
+        append_new "$ALLSUBDOMAIN_FILE" <<< "$result"
+    else
+        show_source_count "RapidDNS" "0"
+    fi
+}
+
+# Subfinder
+enum_subfinder() {
+    local domain="$1"
+    local output_file="$2"
+    
+    if ! command_exists subfinder; then
+        return
+    fi
+    
+    print_source "Running Subfinder..."
+    local result
+    result=$(subfinder -d "$domain" -silent 2>/dev/null | sort -u)
+    
+    if [[ -n "$result" ]]; then
+        echo "$result" > "$output_file"
+        local count
+        count=$(echo "$result" | wc -l | tr -d ' ')
+        show_source_count "Subfinder" "$count"
+        append_new "$ALLSUBDOMAIN_FILE" <<< "$result"
+    else
+        show_source_count "Subfinder" "0"
+    fi
+}
+
+# Assetfinder
+enum_assetfinder() {
+    local domain="$1"
+    local output_file="$2"
+    
+    if ! command_exists assetfinder; then
+        return
+    fi
+    
+    print_source "Running Assetfinder..."
+    local result
+    result=$(assetfinder --subs-only "$domain" 2>/dev/null | sort -u)
+    
+    if [[ -n "$result" ]]; then
+        echo "$result" > "$output_file"
+        local count
+        count=$(echo "$result" | wc -l | tr -d ' ')
+        show_source_count "Assetfinder" "$count"
+        append_new "$ALLSUBDOMAIN_FILE" <<< "$result"
+    else
+        show_source_count "Assetfinder" "0"
+    fi
+}
+
+# Findomain
+enum_findomain() {
+    local domain="$1"
+    local output_file="$2"
+    
+    if ! command_exists findomain; then
+        return
+    fi
+    
+    print_source "Running Findomain..."
+    local result
+    result=$(findomain -t "$domain" -q 2>/dev/null | sort -u)
+    
+    if [[ -n "$result" ]]; then
+        echo "$result" > "$output_file"
+        local count
+        count=$(echo "$result" | wc -l | tr -d ' ')
+        show_source_count "Findomain" "$count"
+        append_new "$ALLSUBDOMAIN_FILE" <<< "$result"
+    else
+        show_source_count "Findomain" "0"
+    fi
+}
+
+# Amass (Passive)
+enum_amass() {
+    local domain="$1"
+    local output_file="$2"
+    
+    if ! command_exists amass; then
+        return
+    fi
+    
+    print_source "Running Amass (passive)..."
+    local result
+    result=$(amass enum -passive -d "$domain" -silent 2>/dev/null | sort -u)
+    
+    if [[ -n "$result" ]]; then
+        echo "$result" > "$output_file"
+        local count
+        count=$(echo "$result" | wc -l | tr -d ' ')
+        show_source_count "Amass" "$count"
+        append_new "$ALLSUBDOMAIN_FILE" <<< "$result"
+    else
+        show_source_count "Amass" "0"
+    fi
+}
+
+# Chaos (Project Discovery)
+enum_chaos() {
+    local domain="$1"
+    local output_file="$2"
+    
+    if ! command_exists chaos; then
+        return
+    fi
+    
+    print_source "Running Chaos..."
+    local result
+    result=$(chaos -d "$domain" -silent 2>/dev/null | sort -u)
+    
+    if [[ -n "$result" ]]; then
+        echo "$result" > "$output_file"
+        local count
+        count=$(echo "$result" | wc -l | tr -d ' ')
+        show_source_count "Chaos" "$count"
+        append_new "$ALLSUBDOMAIN_FILE" <<< "$result"
+    else
+        show_source_count "Chaos" "0"
+    fi
+}
+
+# Sublist3r
+enum_sublist3r() {
+    local domain="$1"
+    local output_file="$2"
+    
+    if ! command_exists sublist3r; then
+        return
+    fi
+    
+    print_source "Running Sublist3r..."
+    local result
+    result=$(sublist3r -d "$domain" 2>/dev/null | sort -u)
+    
+    if [[ -n "$result" ]]; then
+        echo "$result" > "$output_file"
+        local count
+        count=$(echo "$result" | wc -l | tr -d ' ')
+        show_source_count "Sublist3r" "$count"
+        append_new "$ALLSUBDOMAIN_FILE" <<< "$result"
+    else
+        show_source_count "Sublist3r" "0"
+    fi
+}
+
+# GAU (Get All Urls)
+enum_gau() {
+    local domain="$1"
+    local output_file="$2"
+    
+    if ! command_exists gau; then
+        return
+    fi
+    
+    print_source "Running GAU..."
+    local result
+    result=$(gau --subs "$domain" 2>/dev/null | \
+             awk -F/ '{print $3}' | \
+             grep "\.${domain}$" | \
+             sort -u)
+    
+    if [[ -n "$result" ]]; then
+        echo "$result" > "$output_file"
+        local count
+        count=$(echo "$result" | wc -l | tr -d ' ')
+        show_source_count "GAU" "$count"
+        append_new "$ALLSUBDOMAIN_FILE" <<< "$result"
+    else
+        show_source_count "GAU" "0"
+    fi
+}
+
+# WaybackURLs
+enum_waybackurls() {
+    local domain="$1"
+    local output_file="$2"
+    
+    if ! command_exists waybackurls; then
+        return
+    fi
+    
+    print_source "Running WaybackURLs..."
+    local result
+    result=$(waybackurls "$domain" 2>/dev/null | \
+             awk -F/ '{print $3}' | \
+             grep "\.${domain}$" | \
+             sort -u)
+    
+    if [[ -n "$result" ]]; then
+        echo "$result" > "$output_file"
+        local count
+        count=$(echo "$result" | wc -l | tr -d ' ')
+        show_source_count "WaybackURLs" "$count"
+        append_new "$ALLSUBDOMAIN_FILE" <<< "$result"
+    else
+        show_source_count "WaybackURLs" "0"
+    fi
+}
+
+# ==========================================
+# Main Enumeration Function
+# ==========================================
+enumerate_domain() {
+    local domain="$1"
+    
+    # Clean the domain (remove wildcard prefix)
+    domain=$(clean_domain "$domain")
+    
+    # Validate domain format
+    if [[ ! "$domain" =~ ^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]]; then
+        print_error "Invalid domain format: $domain"
+        return 1
+    fi
+    
+    echo ""
+    echo -e "${GREEN}=========================================${NC}"
+    echo -e "${GREEN} Enumerating: ${CYAN}${domain}${NC}"
+    echo -e "${GREEN}=========================================${NC}"
+    
+    # Create temp directory for this domain
+    TEMP_DIR=$(mktemp -d)
+    trap "rm -rf '$TEMP_DIR'" RETURN
+    
+    # Run all web sources
+    print_info "Running web API sources..."
+    for source in "${WEB_SOURCES[@]}"; do
+        case "$source" in
+            crtsh) enum_crtsh "$domain" "$TEMP_DIR/crtsh.txt" ;;
+            certspotter) enum_certspotter "$domain" "$TEMP_DIR/certspotter.txt" ;;
+            hackertarget) enum_hackertarget "$domain" "$TEMP_DIR/hackertarget.txt" ;;
+            rapiddns) enum_rapiddns "$domain" "$TEMP_DIR/rapiddns.txt" ;;
+        esac
+    done
+    
+    # Run available tools
+    if [[ ${#AVAILABLE_TOOLS[@]} -gt 0 ]]; then
+        print_info "Running installed tools..."
+        
+        if command_exists subfinder; then
+            enum_subfinder "$domain" "$TEMP_DIR/subfinder.txt"
+        fi
+        
+        if command_exists assetfinder; then
+            enum_assetfinder "$domain" "$TEMP_DIR/assetfinder.txt"
+        fi
+        
+        if command_exists findomain; then
+            enum_findomain "$domain" "$TEMP_DIR/findomain.txt"
+        fi
+        
+        if command_exists amass; then
+            enum_amass "$domain" "$TEMP_DIR/amass.txt"
+        fi
+        
+        if command_exists chaos; then
+            enum_chaos "$domain" "$TEMP_DIR/chaos.txt"
+        fi
+        
+        if command_exists sublist3r; then
+            enum_sublist3r "$domain" "$TEMP_DIR/sublist3r.txt"
+        fi
+        
+        if command_exists gau; then
+            enum_gau "$domain" "$TEMP_DIR/gau.txt"
+        fi
+        
+        if command_exists waybackurls; then
+            enum_waybackurls "$domain" "$TEMP_DIR/waybackurls.txt"
+        fi
+    fi
+    
+    # Merge all results for this domain
+    print_info "Merging results..."
+    local domain_total=0
+    
+    if compgen -G "$TEMP_DIR/*.txt" > /dev/null; then
+        cat "$TEMP_DIR"/*.txt 2>/dev/null | sort -u > "$TEMP_DIR/all.txt"
+        domain_total=$(count_lines "$TEMP_DIR/all.txt")
+        
+        # Append to final.txt (only new entries)
+        append_new "$FINAL_FILE" < "$TEMP_DIR/all.txt"
+    fi
+    
+    ((DOMAINS_PROCESSED++))
+    TOTAL_COLLECTED=$((TOTAL_COLLECTED + domain_total))
+    
+    print_success "Collected ${GREEN}${domain_total}${NC} subdomains for ${domain}"
+}
+
+# ==========================================
+# Check Alive Subdomains
+# ==========================================
+check_alive() {
+    print_info "Checking for alive subdomains..."
+    
+    if [[ ! -f "$FINAL_FILE" ]] || [[ ! -s "$FINAL_FILE" ]]; then
+        print_warning "No subdomains found to check."
+        return
+    fi
+    
+    if command_exists httpx-toolkit; then
+        cat "$FINAL_FILE" | httpx-toolkit -silent 2>/dev/null | append_new "$ALIVE_FILE"
+        print_success "Alive check completed using httpx-toolkit"
+    elif command_exists httpx; then
+        cat "$FINAL_FILE" | httpx -silent 2>/dev/null | append_new "$ALIVE_FILE"
+        print_success "Alive check completed using httpx"
+    else
+        print_warning "httpx-toolkit or httpx not found. Skipping alive check."
+        print_info "Install with: go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest"
+    fi
+}
+
+# ==========================================
+# Display Summary
+# ==========================================
+display_summary() {
+    echo ""
+    echo -e "${GREEN}=========================================${NC}"
+    echo -e "${GREEN}       ENUMERATION COMPLETE${NC}"
+    echo -e "${GREEN}=========================================${NC}"
+    echo ""
+    echo -e "${CYAN}Domains processed:${NC} ${DOMAINS_PROCESSED}"
+    echo -e "${CYAN}Total collected:${NC} ${TOTAL_COLLECTED}"
+    echo -e "${CYAN}Unique subdomains:${NC} $(count_lines "$FINAL_FILE")"
+    echo -e "${CYAN}Alive subdomains:${NC} $(count_lines "$ALIVE_FILE")"
+    echo ""
+    echo -e "${YELLOW}Files:${NC}"
+    echo -e "  ${GREEN}•${NC} ${ALLSUBDOMAIN_FILE} - Master database of all collected subdomains"
+    echo -e "  ${GREEN}•${NC} ${FINAL_FILE} - Unique subdomains from this session"
+    echo -e "  ${GREEN}•${NC} ${ALIVE_FILE} - Verified alive subdomains"
+    echo ""
+}
+
+# ==========================================
+# Help & Usage
+# ==========================================
+show_help() {
+    echo -e "${GREEN}=========================================${NC}"
+    echo -e "${GREEN}  Professional Subdomain Enumeration${NC}"
+    echo -e "${GREEN}=========================================${NC}"
+    echo ""
+    echo -e "${YELLOW}Usage:${NC}"
+    echo -e "  ${CYAN}domain -d example.com${NC}"
+    echo -e "  ${CYAN}domain -l domains.txt${NC}"
+    echo ""
+    echo -e "${YELLOW}Options:${NC}"
+    echo -e "  ${CYAN}-d${NC}  Single domain to enumerate"
+    echo -e "  ${CYAN}-l${NC}  File containing list of domains"
+    echo -e "  ${CYAN}-h${NC}  Show this help message"
+    echo ""
+    echo -e "${YELLOW}Features:${NC}"
+    echo -e "  • Passive enumeration only"
+    echo -e "  • Auto-detects and uses available tools"
+    echo -e "  • Queries reliable public web sources"
+    echo -e "  • Automatically removes wildcard prefixes"
+    echo -e "  • Never overwrites files (appends with anew logic)"
+    echo -e "  • Colored, informative output"
+    echo ""
+    echo -e "${YELLOW}Web Sources:${NC}"
+    echo -e "  • crt.sh (Certificate Transparency)"
+    echo -e "  • CertSpotter"
+    echo -e "  • HackerTarget"
+    echo -e "  • RapidDNS"
+    echo ""
+    echo -e "${YELLOW}Supported Tools (auto-detected):${NC}"
+    echo -e "  subfinder, assetfinder, findomain, amass,"
+    echo -e "  chaos, sublist3r, gau, waybackurls"
+    echo ""
+}
+
+# ==========================================
+# Main Execution
+# ==========================================
+main() {
+    # Parse arguments
+    if [[ $# -lt 1 ]]; then
+        show_help
+        exit 1
+    fi
+    
+    local mode=""
+    local target=""
+    
+    while getopts "d:l:h" opt; do
+        case $opt in
+            d)
+                mode="single"
+                target="$OPTARG"
+                ;;
+            l)
+                mode="list"
+                target="$OPTARG"
+                ;;
+            h)
+                show_help
+                exit 0
+                ;;
+            *)
+                show_help
+                exit 1
+                ;;
+        esac
+    done
+    
+    # Validate inputs
+    if [[ -z "$mode" ]]; then
+        print_error "Please specify -d for single domain or -l for domain list"
+        show_help
+        exit 1
+    fi
+    
+    if [[ "$mode" == "list" && ! -f "$target" ]]; then
+        print_error "File not found: $target"
+        exit 1
+    fi
+    
+    # Detect available tools
+    detect_tools
+    
+    echo ""
+    print_info "Starting subdomain enumeration..."
+    print_info "Results will be appended to: ${ALLSUBDOMAIN_FILE}, ${FINAL_FILE}, ${ALIVE_FILE}"
+    
+    # Process domains
+    if [[ "$mode" == "single" ]]; then
+        enumerate_domain "$target"
+    else
+        while IFS= read -r domain || [[ -n "$domain" ]]; do
+            [[ -z "$domain" ]] && continue
+            [[ "$domain" =~ ^# ]] && continue
+            enumerate_domain "$domain"
+        done < "$target"
+    fi
+    
+    # Check alive subdomains
+    check_alive
+    
+    # Display summary
+    display_summary
+}
+
+# Run main function
+main "$@"
